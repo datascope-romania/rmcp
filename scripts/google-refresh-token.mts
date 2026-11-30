@@ -27,6 +27,8 @@ const { values: opts } = parseArgs({
     "redirect-uri": { type: "string", default: "http://localhost:8765/callback" },
     scopes: { type: "string" },
     verify: { type: "string" },
+    // diagnostic: sign in the way a plain MCP client does (no refresh token)
+    online: { type: "boolean", default: false },
   },
 });
 // the JSON Google Cloud Console downloads nests the client under "web" or "installed"
@@ -59,8 +61,7 @@ authUrl.search = new URLSearchParams({
   scope: scopes.join(" "),
   // both are needed: offline asks for a refresh token, consent forces Google
   // to issue a fresh one even if this client was already granted access
-  access_type: "offline",
-  prompt: "consent",
+  ...(opts.online ? {} : { access_type: "offline", prompt: "consent" }),
   state,
   code_challenge: challenge,
   code_challenge_method: "S256",
@@ -105,7 +106,7 @@ if (!tokenRes.ok || !tokens.access_token) {
   console.error(`token exchange failed (${tokenRes.status}): ${tokens.error} ${tokens.error_description ?? ""}`);
   process.exit(1);
 }
-if (!tokens.refresh_token) {
+if (!tokens.refresh_token && !opts.online) {
   console.error("Google returned no refresh token — revoke the app at myaccount.google.com/permissions and retry.");
   process.exit(1);
 }
@@ -134,6 +135,20 @@ if (opts.verify) {
   const body = await list.text();
   const names = [...body.matchAll(/"name"\s*:\s*"([^"]+)"/g)].map((m) => m[1]);
   console.log(`verify tools/list: ${list.status} → ${names.join(", ") || body.slice(0, 300)}`);
+  const call = await fetch(opts.verify, {
+    method: "POST", headers: { ...headers, ...(session ? { "mcp-session-id": session } : {}) },
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 3, method: "tools/call",
+      params: { name: "search_conversations", arguments: { pageSize: 1 } },
+    }),
+  });
+  const result = await call.text();
+  const denied = /not enabled for this project|"isError"\s*:\s*true/.test(result);
+  console.log(`verify tools/call search_conversations: ${call.status} ${denied ? `FAILED → ${result.slice(0, 200)}` : "OK"}`);
 }
 
-console.log(`\nRefresh token (store as the secret x-rmcp-oauth-refresh-token):\n\n${tokens.refresh_token}\n`);
+if (opts.online) {
+  console.log(`\n(--online: refresh token ${tokens.refresh_token ? "returned anyway" : "not returned"}; nothing to store)`);
+} else {
+  console.log(`\nRefresh token (store as the secret x-rmcp-oauth-refresh-token):\n\n${tokens.refresh_token}\n`);
+}
