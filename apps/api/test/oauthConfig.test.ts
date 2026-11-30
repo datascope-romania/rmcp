@@ -103,3 +103,42 @@ describe("redirectUriAllowed", () => {
     expect(redirectUriAllowed("HTTP://localhost:9000/cb", list)).toBe(true);
   });
 });
+
+describe("redirectUriAllowed — https path-segment wildcard", () => {
+  // ChatGPT gives every connector its own callback: https://chatgpt.com/connector/oauth/<id>
+  const list = ["https://chatgpt.com/connector/oauth/*"];
+
+  it("matches exactly one path segment under the prefix", () => {
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth/1NYFF-zQtaYf", list)).toBe(true);
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth/abc_123", list)).toBe(true);
+  });
+
+  it("rejects an empty segment, deeper paths, query strings and fragments", () => {
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth/", list)).toBe(false);
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth", list)).toBe(false);
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth/a/b", list)).toBe(false);
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth/a?next=https://evil.com", list)).toBe(false);
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth/a#x", list)).toBe(false);
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth/a%2Fb", list)).toBe(false);
+  });
+
+  it("does not escape the prefix via dot segments (URL normalises them first)", () => {
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth/../evil", list)).toBe(false);
+    expect(redirectUriAllowed("https://chatgpt.com/connector/oauth/%2e%2e/evil", list)).toBe(false);
+  });
+
+  it("requires the exact origin: same scheme, host and default port, no userinfo", () => {
+    expect(redirectUriAllowed("http://chatgpt.com/connector/oauth/a", list)).toBe(false);
+    expect(redirectUriAllowed("https://chatgpt.com.evil.com/connector/oauth/a", list)).toBe(false);
+    expect(redirectUriAllowed("https://evil.chatgpt.com/connector/oauth/a", list)).toBe(false);
+    expect(redirectUriAllowed("https://chatgpt.com:8443/connector/oauth/a", list)).toBe(false);
+    expect(redirectUriAllowed("https://chatgpt.com@evil.com/connector/oauth/a", list)).toBe(false);
+    expect(redirectUriAllowed("https://user@chatgpt.com/connector/oauth/a", list)).toBe(false);
+  });
+
+  it("only applies to https entries ending in /* with a non-root path", () => {
+    expect(redirectUriAllowed("http://example.com/cb/a", ["http://example.com/cb/*"])).toBe(false);
+    expect(redirectUriAllowed("https://example.com/a", ["https://example.com/*"])).toBe(false);
+    expect(redirectUriAllowed("https://example.com/cbx", ["https://example.com/cb*"])).toBe(false);
+  });
+});

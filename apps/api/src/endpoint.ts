@@ -53,10 +53,32 @@ export function redirectUris(settings: Settings): string[] {
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
 
-/** Exact match, with one exception: the "http://localhost:*" and
+const SEGMENT_RE = /^[A-Za-z0-9._~-]+$/;
+
+/** "https://host/some/path/*" matches exactly one extra path segment on exactly that
+ *  origin, e.g. ChatGPT's per-connector https://chatgpt.com/connector/oauth/<id>.
+ *  No query, fragment, userinfo, other port or deeper path — and never at the root. */
+function httpsSegmentWildcardMatches(entry: string, uri: URL): boolean {
+  if (!entry.startsWith("https://") || !entry.endsWith("/*")) return false;
+  let base: URL;
+  try {
+    base = new URL(entry.slice(0, -1)); // keep the trailing "/"
+  } catch {
+    return false;
+  }
+  if (base.pathname === "/" || base.search || base.hash || base.username || base.password) return false;
+  if (uri.protocol !== "https:" || uri.origin !== base.origin) return false;
+  if (uri.username || uri.password || uri.search || uri.hash) return false;
+  if (!uri.pathname.startsWith(base.pathname)) return false;
+  const segment = uri.pathname.slice(base.pathname.length);
+  return SEGMENT_RE.test(segment) && segment !== "." && segment !== "..";
+}
+
+/** Exact match, with two exceptions. The "http://localhost:*" and
  *  "http://127.0.0.1:*" entries match any port and any path, because a desktop
- *  client's local callback listener picks its port at runtime. The wildcard
- *  never widens beyond those two literal hosts over plain http. */
+ *  client's local callback listener picks its port at runtime; that wildcard
+ *  never widens beyond those two literal hosts over plain http. And an
+ *  "https://…/*" entry matches one path segment (see httpsSegmentWildcardMatches). */
 export function redirectUriAllowed(uri: string, allowlist: string[]): boolean {
   let parsed: URL;
   try {
@@ -66,6 +88,7 @@ export function redirectUriAllowed(uri: string, allowlist: string[]): boolean {
   }
   for (const entry of allowlist) {
     if (entry === uri) return true;
+    if (httpsSegmentWildcardMatches(entry, parsed)) return true;
     if (!entry.endsWith(":*")) continue;
     if (!entry.startsWith("http://")) continue;
     const host = entry.slice("http://".length, -":*".length);

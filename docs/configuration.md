@@ -48,6 +48,15 @@ Matching is exact, except that the two loopback entries match any port and path
 to those two literal hosts over plain HTTP. Setting a non-empty list replaces
 the defaults entirely.
 
+An `https://` entry ending in `/*` matches exactly one extra path segment on
+exactly that origin — no deeper path, query, fragment, userinfo or other port,
+and never at the root. Use it for clients that mint a callback per connector,
+e.g. ChatGPT:
+
+```
+https://chatgpt.com/connector/oauth/*
+```
+
 ## Environment variables
 
 **Control plane:**
