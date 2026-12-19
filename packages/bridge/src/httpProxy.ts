@@ -1,7 +1,10 @@
 import type { Runtime } from "./config.js";
 import type { Backend, BackendResult, JsonRpcMessage, RequestCtx } from "./types.js";
 
-const PASSTHROUGH_REQUEST_HEADERS = ["mcp-session-id", "mcp-protocol-version"];
+// Every MCP protocol header (Mcp-Session-Id, Mcp-Protocol-Version, and since 2026-07-28
+// Mcp-Method / Mcp-Name, which servers check against the body) goes upstream untouched.
+// Nothing else from the client does — in particular not its Authorization.
+const MCP_HEADER_PREFIX = "mcp-";
 
 // Reserved entries in the headers bag that turn on OAuth refresh instead of being
 // forwarded: the proxy holds a refresh token and mints the upstream's bearer itself.
@@ -29,6 +32,15 @@ function parseSse(text: string, id: JsonRpcMessage["id"]): JsonRpcMessage {
   const chosen = match ?? messages.at(-1);
   if (!chosen) throw new Error("upstream SSE response contained no JSON-RPC message");
   return chosen;
+}
+
+function asJsonRpcError(text: string): JsonRpcMessage | null {
+  try {
+    const m = JSON.parse(text) as JsonRpcMessage;
+    return m && typeof m === "object" && m.jsonrpc === "2.0" && typeof m.error?.code === "number" ? m : null;
+  } catch {
+    return null;
+  }
 }
 
 function splitOAuth(bag: Record<string, string>): { headers: Record<string, string>; oauth: OAuthRefreshConfig | null } {
@@ -103,8 +115,8 @@ export function createHttpProxyBackend(rt: Runtime, fetchImpl: typeof fetch = fe
       accept: "application/json, text/event-stream",
       ...staticHeaders,
     });
-    for (const name of PASSTHROUGH_REQUEST_HEADERS) {
-      if (ctx.headers[name]) h.set(name, ctx.headers[name]);
+    for (const [name, value] of Object.entries(ctx.headers)) {
+      if (value && name.toLowerCase().startsWith(MCP_HEADER_PREFIX)) h.set(name, value);
     }
     if (tokens) h.set("authorization", `Bearer ${await tokens.get()}`);
     return h;
@@ -123,12 +135,21 @@ export function createHttpProxyBackend(rt: Runtime, fetchImpl: typeof fetch = fe
     async handleRequest(msg, ctx): Promise<BackendResult> {
       const res = await send({ method: "POST", body: JSON.stringify(msg) }, ctx);
       const text = await res.text();
-      if (res.status >= 400) throw new Error(`upstream returned ${res.status}: ${text.slice(0, 200)}`);
+      const sessionId = res.headers.get("mcp-session-id");
+      const headers = sessionId ? { "mcp-session-id": sessionId } : undefined;
+      if (res.status >= 400) {
+        // A client-facing 4xx JSON-RPC error (e.g. "unsupported protocol version" to a
+        // server/discover probe) is part of version negotiation: relay it untouched so the
+        // client can fall back. 401/403 stay internal — they concern *our* upstream
+        // credential, and relaying them would send the client into its own OAuth flow.
+        const relay = res.status < 500 && res.status !== 401 && res.status !== 403 ? asJsonRpcError(text) : null;
+        if (!relay) throw new Error(`upstream returned ${res.status}: ${text.slice(0, 200)}`);
+        return { message: relay, headers, status: res.status };
+      }
       const message = (res.headers.get("content-type") ?? "").includes("text/event-stream")
         ? parseSse(text, msg.id)
         : (JSON.parse(text) as JsonRpcMessage);
-      const sessionId = res.headers.get("mcp-session-id");
-      return { message, headers: sessionId ? { "mcp-session-id": sessionId } : undefined };
+      return { message, headers };
     },
     async handleNotification(msg, ctx): Promise<void> {
       await send({ method: "POST", body: JSON.stringify(msg) }, ctx);

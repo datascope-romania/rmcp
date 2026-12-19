@@ -56,6 +56,14 @@ describe("makeHandler", () => {
     expect(JSON.parse(res.body)).toEqual({ jsonrpc: "2.0", id: 7, result: { ok: true } });
   });
 
+  it("uses the backend's status when it reports one (upstream 4xx passthrough)", async () => {
+    const err = { jsonrpc: "2.0" as const, id: "server-error", error: { code: -32600, message: "Unsupported protocol version" } };
+    const b = backend({ handleRequest: vi.fn(async () => ({ message: err, status: 400 })) });
+    const res = await makeHandler(async () => rt, () => b)(makeEvent({ body: { jsonrpc: "2.0", id: "p", method: "server/discover" } }));
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toEqual(err);
+  });
+
   it("returns 202 with empty body for notifications", async () => {
     const b = backend();
     const res = await makeHandler(async () => rt, () => b)(makeEvent({ body: { jsonrpc: "2.0", method: "notifications/initialized" } }));

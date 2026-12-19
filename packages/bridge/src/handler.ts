@@ -50,7 +50,7 @@ export function makeHandler(
         return { statusCode: 202, body: "" };
       }
       const res = await backend.handleRequest(msg, { headers });
-      return { statusCode: 200, headers: { ...JSON_HEADERS, ...res.headers }, body: JSON.stringify(res.message) };
+      return { statusCode: res.status ?? 200, headers: { ...JSON_HEADERS, ...res.headers }, body: JSON.stringify(res.message) };
     } catch (err) {
       console.error("bridge error", err);
       return rpcError(500, msg.id, -32603, err instanceof Error ? err.message : "internal error");

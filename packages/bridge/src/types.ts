@@ -24,7 +24,8 @@ export interface FnUrlResponse {
 
 export interface RequestCtx { headers: Record<string, string> }
 
-export interface BackendResult { message: JsonRpcMessage; headers?: Record<string, string> }
+/** `status` defaults to 200; set it to relay an upstream 4xx JSON-RPC error as-is. */
+export interface BackendResult { message: JsonRpcMessage; headers?: Record<string, string>; status?: number }
 
 export interface Backend {
   handleRequest(msg: JsonRpcMessage, ctx: RequestCtx): Promise<BackendResult>;

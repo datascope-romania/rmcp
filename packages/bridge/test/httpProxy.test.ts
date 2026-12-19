@@ -52,6 +52,23 @@ describe("createHttpProxyBackend", () => {
     expect(res.headers?.["mcp-session-id"]).toBe("sess-9");
   });
 
+  // MCP 2026-07-28 servers (e.g. Google's chatmcp) reject a request whose Mcp-Method /
+  // Mcp-Name headers don't mirror the body ("Header mismatch"), so every mcp-* header
+  // the client sends must reach the upstream — but nothing else from the client.
+  it("forwards every mcp-* request header and no other client headers", async () => {
+    respondWith = { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }) };
+    await createHttpProxyBackend(makeRt()).handleRequest(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "x" } },
+      { headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "x", cookie: "c=1", "x-forwarded-for": "1.2.3.4", authorization: "Bearer client-token" } },
+    );
+    expect(lastReq.headers["mcp-protocol-version"]).toBe("2026-07-28");
+    expect(lastReq.headers["mcp-method"]).toBe("tools/call");
+    expect(lastReq.headers["mcp-name"]).toBe("x");
+    expect(lastReq.headers.cookie).toBeUndefined();
+    expect(lastReq.headers["x-forwarded-for"]).toBeUndefined();
+    expect(lastReq.headers.authorization).toBe("Bearer upstream-pat");
+  });
+
   it("extracts the matching JSON-RPC message from a buffered SSE response", async () => {
     respondWith = {
       status: 200,
@@ -85,6 +102,35 @@ describe("createHttpProxyBackend", () => {
     await expect(
       createHttpProxyBackend(makeRt()).handleRequest({ jsonrpc: "2.0", id: 1, method: "ping" }, ctx),
     ).rejects.toThrow(/upstream returned 502/);
+  });
+
+  // Newer clients (e.g. ChatGPT) probe with `server/discover` + MCP-Protocol-Version
+  // 2026-07-28 and fall back to `initialize` when the server answers with a 4xx
+  // JSON-RPC error. Turning that into a 500 made them give up instead.
+  it("passes an upstream 4xx JSON-RPC error through with its status", async () => {
+    const upstreamErr = { jsonrpc: "2.0", id: "server-error", error: { code: -32600, message: "Bad Request: Unsupported protocol version: 2026-07-28" } };
+    respondWith = { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify(upstreamErr) };
+    const res = await createHttpProxyBackend(makeRt()).handleRequest(
+      { jsonrpc: "2.0", id: "server-discover-probe-1", method: "server/discover" }, ctx,
+    );
+    expect(res.status).toBe(400);
+    expect(res.message).toEqual(upstreamErr);
+  });
+
+  it("still throws on a 4xx whose body is not a JSON-RPC error", async () => {
+    respondWith = { status: 400, headers: { "content-type": "text/plain" }, body: "bad request" };
+    await expect(
+      createHttpProxyBackend(makeRt()).handleRequest({ jsonrpc: "2.0", id: 1, method: "ping" }, ctx),
+    ).rejects.toThrow(/upstream returned 400/);
+  });
+
+  it("does not pass upstream 401/403 through (the client would re-run its own OAuth)", async () => {
+    for (const status of [401, 403]) {
+      respondWith = { status, headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32001, message: "no" } }) };
+      await expect(
+        createHttpProxyBackend(makeRt()).handleRequest({ jsonrpc: "2.0", id: 1, method: "ping" }, ctx),
+      ).rejects.toThrow(new RegExp(`upstream returned ${status}`));
+    }
   });
 });
 
