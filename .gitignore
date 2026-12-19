@@ -21,3 +21,4 @@ dist/
 
 # Google OAuth client downloads (used by `pnpm google-token`)
 client_secret*.json
+deploy/docker/whatsapp/src/

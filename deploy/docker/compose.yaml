@@ -1,0 +1,72 @@
+# rmcp on a Docker host. Lives at /opt/rmcp-docker/compose.yaml; deploy/docker/ship.sh
+# builds the images on the Mac, loads them here and runs `docker compose up -d`.
+#
+# Host side, unchanged by this file: a reverse proxy sends the public host to 127.0.0.1:8788,
+# and something private (e.g. Tailscale Serve) fronts the admin page on 127.0.0.1:8090.
+#
+# Box-only, never in git: /opt/rmcp-docker/admin.env (RMCP_ADMIN_USER,
+# RMCP_BASIC_AUTH_HASH) and /srv/rmcp/data/home/.npmrc.
+name: rmcp
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  rmcp:
+    image: localhost/rmcp:latest
+    pull_policy: never
+    user: "1000:1000"
+    restart: unless-stopped
+    # The admin page runs in this container's network namespace, so its port
+    # is published here. Both bind host loopback only. The API (:8787) is NOT
+    # published: it binds the namespace's loopback, which Docker's port
+    # forwarding can't reach. Use the admin page, or
+    # `docker exec rmcp-rmcp-1 curl -s 127.0.0.1:8787/api/...`.
+    ports:
+      - "127.0.0.1:8788:8788"   # MCP gateway (public: /service, /oauth, /.well-known)
+      - "127.0.0.1:8090:8090"   # admin page (rmcp-admin)
+    volumes:
+      - /srv/rmcp/data:/data
+      - /srv/rmcp/packages:/packages:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Home Assistant (host network) on :8123
+    networks: [rmcp]
+    logging: *logging
+
+  rmcp-admin:
+    image: localhost/rmcp-admin:latest
+    pull_policy: never
+    user: "1000:1000"
+    restart: unless-stopped
+    network_mode: "service:rmcp"
+    depends_on: [rmcp]
+    env_file:
+      - path: admin.env
+        format: raw   # the bcrypt hash is full of `$`; don't interpolate it
+    logging: *logging
+
+  # One service per WhatsApp account. To add one: copy this block as
+  # whatsapp-N, change the store path and WHATSAPP_MCP_ALLOWED_HOSTS, start it,
+  # pair via the QR in `docker logs -f rmcp-whatsapp-N-1`, then add an rmcp
+  # http server at http://whatsapp-N:8092/mcp.
+  whatsapp-1:
+    image: localhost/whatsapp:latest
+    pull_policy: never
+    user: "1000:1000"
+    restart: unless-stopped
+    environment:
+      WHATSAPP_MCP_ALLOWED_HOSTS: "whatsapp-1:8092"
+    volumes:
+      - /srv/whatsapp/whatsapp-1/store:/app/whatsapp-bridge/store
+    networks: [rmcp]
+    logging: *logging
+
+networks:
+  rmcp:
+    ipam:
+      config:
+        # Pinned so the ufw rule letting rmcp reach HA's :8123 stays valid.
+        - subnet: 172.30.0.0/24

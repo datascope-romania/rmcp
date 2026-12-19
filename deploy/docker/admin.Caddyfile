@@ -1,0 +1,21 @@
+# rmcp admin page. Runs in rmcp's network namespace (compose
+# `network_mode: service:rmcp`), so the loopback-only API is 127.0.0.1:8787.
+# Published on host loopback as 127.0.0.1:8090; a private proxy (e.g. Tailscale Serve) fronts it.
+{
+	admin off
+	auto_https off
+}
+
+:8090 {
+	basic_auth {
+		{$RMCP_ADMIN_USER} {$RMCP_BASIC_AUTH_HASH}
+	}
+	handle /api/* {
+		reverse_proxy 127.0.0.1:8787
+	}
+	handle {
+		root * /srv/web
+		try_files {path} /index.html
+		file_server
+	}
+}
