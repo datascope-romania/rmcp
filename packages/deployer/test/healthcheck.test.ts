@@ -62,4 +62,17 @@ describe("healthCheck", () => {
     ]);
     await expect(healthCheck("https://f.example/", "tok", { fetchImpl, delayMs: 1 })).rejects.toThrow(/child failed to start/);
   });
+
+  it("sends the session id a stateful server hands out on every later request", async () => {
+    const init = ok({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "srv", version: "1" } } });
+    init.headers.set("mcp-session-id", "sess-1");
+    const fetchImpl = fetchScript([
+      init,
+      new Response("", { status: 202 }),
+      ok({ jsonrpc: "2.0", id: 2, result: { tools: [] } }),
+    ]);
+    await healthCheck("https://f.example/", "tok", { fetchImpl, delayMs: 1 });
+    const sent = (fetchImpl as any).mock.calls.map((c: any) => c[1].headers["mcp-session-id"]);
+    expect(sent).toEqual([undefined, "sess-1", "sess-1"]);
+  });
 });
